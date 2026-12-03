@@ -6,6 +6,12 @@ Guarantees:
   - The camera is ALWAYS released, even on exceptions (so the LED goes off).
   - `python -m sentinel.camera --probe` opens, grabs ONE frame, prints
     resolution/fps, releases, and exits. Safe to run any time.
+
+MJPG note:
+  On USB2 webcams, the default YUYV (uncompressed) format is often capped
+  at ~7 fps. We request MJPG before opening; most cameras support it and
+  deliver full 30 fps. If the camera ignores the request, the probe reports
+  whatever fps we actually get — never fail, never guess.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ class FrameInfo:
     height: int
     fps: float
     backend: str
+    fourcc: str = ""
 
 
 class CameraError(RuntimeError):
@@ -62,7 +69,10 @@ class Camera:
                 f"cannot open camera {self.device!r}. "
                 "Check the device exists and is not in use: `ls -l /dev/video0`"
             )
-        # Best-effort: request the configured fps. Webcams may ignore it.
+        # Ask for MJPG (compressed) — YUYV is often capped at ~7fps on USB2.
+        # Best-effort: some cameras ignore this; the probe reports what we got.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        # Request configured fps; camera may ignore and give its native rate.
         cap.set(cv2.CAP_PROP_FPS, self.fps)
         self._cap = cap
 
@@ -75,11 +85,15 @@ class Camera:
     def info(self) -> FrameInfo:
         self._ensure_open()
         assert self._cap is not None
+        fourcc_int = int(self._cap.get(cv2.CAP_PROP_FOURCC))
+        # fourcc is a packed 4-char int; decode it for human output.
+        chars = "".join(chr((fourcc_int >> (8 * i)) & 0xFF) for i in range(4))
         return FrameInfo(
             width=int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
             height=int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
             fps=float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0),
             backend=str(self._cap.getBackendName()),
+            fourcc=chars,
         )
 
     def read(self):
@@ -109,8 +123,10 @@ def _probe(device: str, fps: int) -> int:
             info = cam.info()
             frame = cam.read()
             h, w = frame.shape[:2]
-            print(f"camera OK: {info.width}x{info.height} @ {info.fps:.0f}fps "
-                  f"(backend={info.backend}, frame={w}x{h})")
+            print(
+                f"camera OK: {info.width}x{info.height} @ {info.fps:.0f}fps "
+                f"(backend={info.backend}, fourcc={info.fourcc!r}, frame={w}x{h})"
+            )
         print("camera released (LED should be off)")
         return 0
     except CameraError as exc:

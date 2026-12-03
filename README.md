@@ -22,7 +22,7 @@ Everything runs **locally**. No network calls. No telemetry. No cloud face model
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Design + security docs, repo skeleton, config | ✅ in progress |
-| 1 | Camera + detection + presence state machine + lock-on-leave | ⬜ |
+| 1 | Camera + detection + presence state machine + lock-on-leave | ✅ |
 | 2 | Recognition + enrollment + auto-unlock (behind flag) | ⬜ |
 | 3 | Stranger overlay + piper TTS + event log | ⬜ |
 | 4 | CLI, top-bar toggle, manual-override detection, watchdog, GitHub polish | ⬜ |

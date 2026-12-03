@@ -1,21 +1,19 @@
-"""Sentinel daemon: camera -> detect -> state -> lock.
+"""Sentinel daemon (Phase 2): camera -> detect -> recognize -> state -> lock/unlock.
 
-Phase 1 semantics:
-  - "face_present" means ANY face in frame (Phase 2 adds owner-vs-stranger).
-  - When no face is visible for `lock_grace_seconds`, the state machine
-    requests a lock.
-  - If `presence.dry_run` is true (the default), we LOG the request but do
-    NOT call loginctl. Set dry_run: false in your config to arm real locking.
+Phase 2 behavior:
+  - classifies the largest face in each frame as owner/stranger/uncertain
+  - on REQUEST_LOCK   -> lock_now()  (unless dry_run)
+  - on REQUEST_UNLOCK -> get_password() + type_text() + confirm_unlock() (unless dry_run)
+  - logs all events (including stranger sightings) to JSONL
 
 CLI:
   python -m sentinel.daemon --foreground
-      Run the daemon in the foreground (Ctrl+C to stop).
-      This is the ONLY way to run it in Phase 1 — no systemd yet.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import sys
 import time
@@ -24,8 +22,11 @@ from pathlib import Path
 from sentinel.camera import Camera, CameraError
 from sentinel.config import load_config
 from sentinel.detect import Detector
-from sentinel.lock import is_locked, lock_now
-from sentinel.state import Action, State, StateMachine
+from sentinel.inject import InjectError, type_text
+from sentinel.keyring import KeyringError, get_password
+from sentinel.lock import lock_now
+from sentinel.recognize import Recognizer, Verdict
+from sentinel.state import Action, StateMachine
 
 
 class Daemon:
@@ -33,26 +34,53 @@ class Daemon:
         self.config = config
         self.sm = StateMachine(
             lock_grace_seconds=float(config["presence"]["lock_grace_seconds"]),
-            lock_grace_stranger_seconds=float(config["presence"]["lock_grace_stranger_seconds"]),
-            lock_grace_max_seconds=float(config["presence"]["lock_grace_max_seconds"]),
+            unlock_confirm_seconds=1.5,  # Phase 3: move to config
             dry_run=bool(config["presence"]["dry_run"]),
         )
         self.dry_run = bool(config["presence"]["dry_run"])
+        self.enable_auto_unlock = bool(config["unlock"]["enable_auto_unlock"])
         self.log_dir = Path(config["logging"]["dir"]).expanduser()
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log_file = self.log_dir / "daemon.jsonl"
         self._running = True
 
     def _log(self, event: str, **fields) -> None:
-        import json
         record = {"ts": time.time(), "event": event, **fields}
-        line = json.dumps(record)
         with self.log_file.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+            fh.write(json.dumps(record) + "\n")
         print(f"[{event}] " + " ".join(f"{k}={v}" for k, v in fields.items()), flush=True)
 
     def stop(self, signum=None, frame=None) -> None:
         self._running = False
+
+    def _do_lock(self, absent_seconds: float) -> None:
+        if self.dry_run:
+            self._log("would_lock", absent_seconds=round(absent_seconds, 2))
+            return
+        rc = lock_now()
+        self._log("lock", rc=rc, absent_seconds=round(absent_seconds, 2))
+        self.sm.confirm_lock()
+
+    def _do_unlock(self) -> None:
+        if not self.enable_auto_unlock:
+            self._log("unlock_skipped", reason="enable_auto_unlock=false")
+            return
+        if self.dry_run:
+            self._log("would_unlock")
+            self.sm.confirm_unlock()
+            return
+        try:
+            pw = get_password()
+        except KeyringError as exc:
+            self._log("unlock_failed", reason=f"keyring: {exc}")
+            return
+        try:
+            type_text(pw)
+        except InjectError as exc:
+            self._log("unlock_failed", reason=f"inject: {exc}")
+            return
+        self._log("unlock", chars=len(pw))
+        self.sm.confirm_unlock()
 
     def run(self) -> int:
         cfg = self.config
@@ -64,27 +92,43 @@ class Daemon:
                 warm = cam.read()
                 h, w = warm.shape[:2]
                 detector = Detector(cfg, input_size=(w, h))
-                self._log("daemon_start", dry_run=self.dry_run, frame=f"{w}x{h}",
+                try:
+                    recognizer = Recognizer(cfg)
+                except FileNotFoundError as exc:
+                    self._log("recognizer_missing", error=str(exc))
+                    return 1
+
+                self._log("daemon_start",
+                          dry_run=self.dry_run,
+                          auto_unlock=self.enable_auto_unlock,
+                          frame=f"{w}x{h}",
                           grace=cfg["presence"]["lock_grace_seconds"])
 
+                last_verdict: Verdict | None = None
                 while self._running:
                     frame = cam.read()
-                    face_present = detector.has_face(frame)
+                    verdict, sim, nfaces = recognizer.classify_frame(frame, detector)
+                    face_present = nfaces > 0
                     now = time.monotonic()
-                    action = self.sm.observe(now, face_present=face_present)
+                    action = self.sm.observe(
+                        now, face_present=face_present, verdict=verdict.value
+                    )
+
+                    # Log transitions only (not every frame) to keep logs readable.
+                    if verdict != last_verdict:
+                        self._log("verdict",
+                                  verdict=verdict.value,
+                                  sim=round(sim, 3),
+                                  faces=nfaces,
+                                  state=self.sm.state.value)
+                        last_verdict = verdict
 
                     if action is Action.REQUEST_LOCK:
-                        if self.dry_run:
-                            self._log("would_lock", absent_seconds=round(
-                                now - (self.sm._absent_started_at or now), 2))
-                        else:
-                            rc = lock_now()
-                            self._log("lock", rc=rc,
-                                      absent_seconds=round(
-                                          now - (self.sm._absent_started_at or now), 2))
-                            self.sm.confirm_lock()
+                        absent = now - (self.sm._absent_started_at or now)
+                        self._do_lock(absent)
+                    elif action is Action.REQUEST_UNLOCK:
+                        self._do_unlock()
 
-                    # small sleep so we don't spin the CPU at 150fps of detection
                     time.sleep(1.0 / max(1, int(cfg["camera"]["fps"])))
 
         except CameraError as exc:
@@ -100,7 +144,7 @@ class Daemon:
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sentinel.daemon")
     parser.add_argument("--foreground", action="store_true",
-                        help="run in foreground (required in Phase 1)")
+                        help="run in foreground (required in Phase 2)")
     args = parser.parse_args(argv)
     if not args.foreground:
         parser.print_help()

@@ -7,28 +7,25 @@ camera:
   fps: 10
 
 detection:
-  # Cheap always-on face detector. "mediapipe" (recommended) or "opencv-haar".
-  model: mediapipe
-
-recognition:
-  # On-demand recognizer. "dlib" (recommended) or "insightface".
-  model: dlib
-  # >= this similarity = owner
-  match_threshold: 0.6
-  # <= this similarity = stranger. Between stranger and match = "uncertain".
-  stranger_threshold: 0.45
-  # how long the owner's face must be continuously recognized before auto-unlock
-  unlock_confirm_seconds: 1.5
-  # enrollment photos (local only)
-  enroll_dir: ~/.local/share/sentinel/enroll/
+  # YuNet face detector (OpenCV built-in, ~230KB model vendored in repo).
+  model: yunet
+  # Path is optional; leave null to use the vendored model automatically.
+  model_path: null
+  # Score threshold: 0-1. Lower = more sensitive, more false positives.
+  score_threshold: 0.6
+  nms_threshold: 0.3
+  top_k: 5000
 
 presence:
   # owner absent, frame empty -> lock after this many seconds
   lock_grace_seconds: 5
-  # stranger appears while owner absent -> lock immediately
+  # stranger appears while owner absent -> lock immediately (0 = immediate)
   lock_grace_stranger_seconds: 0
   # uncertain read -> wait up to this many seconds for a confident read, then lock
   lock_grace_max_seconds: 10
+  # SAFETY: when true, the daemon only LOGS "would lock" instead of locking.
+  # Set to false only after you've verified the behavior in dry-run.
+  dry_run: true
 
 tts:
   engine: piper
@@ -40,7 +37,7 @@ overlay:
   stranger_text: "You are not authorized."
 
 unlock:
-  enable_auto_unlock: true
+  enable_auto_unlock: false
   method: ydotool
 
 privacy:

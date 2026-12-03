@@ -1,18 +1,18 @@
 """Keystroke injection for Sentinel, via ydotool.
 
-Types text into the currently focused window (Wayland-compatible). Used to
-enter the owner's password at the GNOME lock screen for auto-unlock.
+Types text into the currently focused window (Wayland-compatible), optionally
+followed by a key press (Enter), used to submit the password at the GNOME
+lock screen.
 
 Safety:
   - `--dry-run` (DEFAULT) prints what *would* be typed, does NOT inject.
-  - `--real` actually injects, only when you explicitly pass it.
-  - The daemon passes the password from GNOME Keyring; this module never reads
-    the password from a file or the environment.
+  - `--real` actually injects.
+  - `--enter` presses Enter after the text.
 
 CLI:
-  python -m sentinel.inject --text "hello"             # dry-run (safe, prints)
-  python -m sentinel.inject --text "hello" --real      # actually types
-  python -m sentinel.inject --password --real          # types the stored password
+  python -m sentinel.inject --text "hello"                       # dry-run
+  python -m sentinel.inject --text "hello" --real                # types
+  python -m sentinel.inject --password --real --enter            # types pw + Enter
 """
 
 from __future__ import annotations
@@ -28,25 +28,18 @@ from pathlib import Path
 from sentinel.keyring import KeyringError, get_password
 
 
+# Linux input event code for Enter (KEY_ENTER). ydotool key syntax: "<code>:1"
+# for press, "<code>:0" for release.
+ENTER_KEYCODE = 28
+
+
 class InjectError(RuntimeError):
     pass
 
 
 def _ydotool_socket() -> Path:
-    """Return the user-level ydotoold socket path."""
     runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     return Path(runtime) / ".ydotool_socket"
-
-
-def _ensure_ydotoold() -> None:
-    sock = _ydotool_socket()
-    if not sock.exists():
-        raise InjectError(
-            f"ydotoold socket not found at {sock}. "
-            "Start it with: ydotoold & (Phase 4 will install it as a user service)"
-        )
-    # Socket may exist but be stale; a quick liveness probe is the type call
-    # itself. We don't probe here to avoid injecting stray characters.
 
 
 def _ydotool_bin() -> str:
@@ -56,32 +49,52 @@ def _ydotool_bin() -> str:
     return p
 
 
-def type_text(text: str, *, delay_ms: int = 0) -> None:
-    """Inject `text` into the focused window via ydotool.
-
-    delay_ms is per-character delay for ydotool (`-d`). 0 = as fast as possible.
-    """
-    _ensure_ydotoold()
+def _run_ydotool(args: list[str]) -> None:
     env = dict(os.environ)
     env["YDOTOOL_SOCKET"] = str(_ydotool_socket())
-    cmd = [_ydotool_bin(), "type"]
-    if delay_ms > 0:
-        cmd += ["-d", str(delay_ms)]
-    cmd.append(text)
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if not _ydotool_socket().exists():
+        raise InjectError(
+            f"ydotoold socket missing at {_ydotool_socket()}. Run: ydotoold &"
+        )
+    result = subprocess.run(
+        [_ydotool_bin(), *args], env=env, capture_output=True, text=True
+    )
     if result.returncode != 0:
         raise InjectError(
             f"ydotool exited {result.returncode}: {result.stderr.strip()}"
         )
 
 
+def type_text(text: str, *, delay_ms: int = 0) -> None:
+    args = ["type"]
+    if delay_ms > 0:
+        args += ["-d", str(delay_ms)]
+    args.append(text)
+    _run_ydotool(args)
+
+
+def press_enter() -> None:
+    """Press and release Enter."""
+    _run_ydotool(["key", f"{ENTER_KEYCODE}:1", f"{ENTER_KEYCODE}:0"])
+
+
+def type_and_enter(text: str, *, delay_ms: int = 0, settle_ms: int = 80) -> None:
+    """Type text then press Enter. settle_ms waits between typing and Enter."""
+    type_text(text, delay_ms=delay_ms)
+    if settle_ms > 0:
+        time.sleep(settle_ms / 1000.0)
+    press_enter()
+
+
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sentinel.inject")
-    parser.add_argument("--text", help="literal text to type (use this for testing)")
+    parser.add_argument("--text", help="literal text to type")
     parser.add_argument("--password", action="store_true",
                         help="type the stored password from GNOME Keyring")
     parser.add_argument("--real", action="store_true",
-                        help="actually inject (without this, dry-run prints only)")
+                        help="actually inject (default: dry-run)")
+    parser.add_argument("--enter", action="store_true",
+                        help="press Enter after typing")
     parser.add_argument("--delay", type=int, default=0,
                         help="per-character delay in ms (default 0)")
     parser.add_argument("--settle", type=float, default=0.0,
@@ -107,8 +120,9 @@ def _main(argv: list[str] | None = None) -> int:
         display = repr(args.text)
         payload = args.text
 
+    suffix = " + Enter" if args.enter else ""
     if not args.real:
-        print(f"[dry-run] would inject after {args.settle:.1f}s: {display}")
+        print(f"[dry-run] would inject after {args.settle:.1f}s: {display}{suffix}")
         print("[dry-run] re-run with --real to actually type it")
         return 0
 
@@ -117,11 +131,14 @@ def _main(argv: list[str] | None = None) -> int:
         time.sleep(args.settle)
 
     try:
-        type_text(payload, delay_ms=args.delay)
+        if args.enter:
+            type_and_enter(payload, delay_ms=args.delay)
+        else:
+            type_text(payload, delay_ms=args.delay)
     except InjectError as exc:
         print(f"inject error: {exc}", file=sys.stderr)
         return 1
-    print(f"injected {len(payload)} chars.")
+    print(f"injected {len(payload)} chars{' + Enter' if args.enter else ''}.")
     return 0
 
 

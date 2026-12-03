@@ -1,0 +1,6 @@
+# Grant the "ydotool" group access to /dev/uinput so ydotoold can inject keystrokes.
+# Apply with:
+#   sudo cp udev/60-ydotool.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#   sudo groupadd -f ydotool && sudo usermod -aG ydotool "$USER"
+KERNEL=="uinput", GROUP="ydotool", MODE="0660", OPTIONS+="static_node=uinput"

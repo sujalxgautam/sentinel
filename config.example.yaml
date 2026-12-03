@@ -1,0 +1,59 @@
+# Sentinel — example configuration.
+# Copy to ~/.config/sentinel/config.yaml and edit.
+# All keys are optional; the daemon ships with these defaults.
+
+camera:
+  device: /dev/video0
+  fps: 10
+
+detection:
+  # Cheap always-on face detector. "mediapipe" (recommended) or "opencv-haar".
+  model: mediapipe
+
+recognition:
+  # On-demand recognizer. "dlib" (recommended) or "insightface".
+  model: dlib
+  # >= this similarity = owner
+  match_threshold: 0.6
+  # <= this similarity = stranger. Between stranger and match = "uncertain".
+  stranger_threshold: 0.45
+  # how long the owner's face must be continuously recognized before auto-unlock
+  unlock_confirm_seconds: 1.5
+  # enrollment photos (local only)
+  enroll_dir: ~/.local/share/sentinel/enroll/
+
+presence:
+  # owner absent, frame empty -> lock after this many seconds
+  lock_grace_seconds: 5
+  # stranger appears while owner absent -> lock immediately
+  lock_grace_stranger_seconds: 0
+  # uncertain read -> wait up to this many seconds for a confident read, then lock
+  lock_grace_max_seconds: 10
+
+tts:
+  engine: piper
+  voice: en_US-amy-medium
+  stranger_message: "You are not authorized. This workstation is locked."
+
+overlay:
+  enabled: true
+  stranger_text: "You are not authorized."
+
+unlock:
+  enable_auto_unlock: true
+  method: ydotool
+
+privacy:
+  # take a local snapshot when a stranger is detected (default off)
+  snapshot_on_unauthorized: false
+  # release the camera (LED off) whenever paused or disabled
+  release_camera_on_off: true
+
+# What to do when someone types the correct password at the lock screen.
+# "pause"   -> soft off, auto-resumes on reboot (recommended)
+# "disable" -> hard off, persists until `sentinel enable`
+on_manual_unlock: pause
+
+logging:
+  dir: ~/.local/share/sentinel/events/
+  level: info

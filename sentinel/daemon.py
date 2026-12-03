@@ -69,15 +69,21 @@ class Daemon:
             self._log("would_unlock")
             self.sm.confirm_unlock()
             return
+
+        # Exactly ONE unlock attempt per lock cycle. On any failure we PAUSE
+        # Sentinel (stop the daemon) so the owner can type the password
+        # manually. No retries, no loop.
         try:
             pw = get_password()
         except KeyringError as exc:
-            self._log("unlock_failed", reason=f"keyring: {exc}")
+            self._log("unlock_failed_paused", reason=f"keyring: {exc}")
+            self._running = False
             return
         try:
             type_text(pw)
         except InjectError as exc:
-            self._log("unlock_failed", reason=f"inject: {exc}")
+            self._log("unlock_failed_paused", reason=f"inject: {exc}")
+            self._running = False
             return
         self._log("unlock", chars=len(pw))
         self.sm.confirm_unlock()

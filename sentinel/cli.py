@@ -119,14 +119,15 @@ def cmd_resume() -> int:
 def cmd_disable() -> int:
     _set_disabled()
     _systemctl_user("stop", "sentinel.service")
-    _systemctl_user("mask", "sentinel.service")
+    # No mask: the unit lives in ~/.config/systemd/user/, and mask refuses to
+    # overwrite a local file. The ExecCondition in the unit is the real gate —
+    # it skips ExecStart when the disabled flag exists.
     print("Sentinel DISABLED (persistent). Only `sentinel enable` restores it.")
     return 0
 
 
 def cmd_enable() -> int:
     _clear_disabled()
-    _systemctl_user("unmask", "sentinel.service")
     print("Sentinel ENABLED. Run `sentinel on` to start now.")
     return 0
 

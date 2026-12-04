@@ -1,13 +1,9 @@
-"""Sentinel daemon (Phase 2): camera -> detect -> recognize -> state -> lock/unlock.
+"""Sentinel daemon (Phase 3): camera -> detect -> recognize -> state -> lock/unlock/warn.
 
-Phase 2 behavior:
-  - classify largest face per frame (owner/stranger/uncertain)
-  - REQUEST_LOCK   -> lock_now()
-  - REQUEST_UNLOCK -> get_password() + type_and_enter()
-  - ONE unlock attempt per lock cycle; on failure -> pause (daemon exits)
-  - detects external unlock (owner typed password manually) -> pause
-  - on shutdown, camera is released in `finally`
-  - refuses to run on battery (configurable)
+Phase 3 additions:
+  - On LOCKED_STRANGER entry: snapshot + voice warning + desktop notification.
+  - Fires ONCE per stranger event (resets when stranger leaves frame).
+  - All other Phase 2 behavior preserved.
 """
 
 from __future__ import annotations
@@ -15,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,15 +21,16 @@ from sentinel.detect import Detector
 from sentinel.inject import InjectError, type_and_enter
 from sentinel.keyring import KeyringError, get_password
 from sentinel.lock import is_locked, lock_now
+from sentinel.notify import NotifyError, notify, snapshot
 from sentinel.recognize import Recognizer, Verdict
-from sentinel.state import Action, StateMachine
+from sentinel.state import Action, State, StateMachine
+from sentinel.voice import VoiceError, speak
 
 
 def on_ac_power() -> bool:
-    """True if plugged in (AC online). False if on battery."""
     base = Path("/sys/class/power_supply")
     if not base.is_dir():
-        return True  # no power info -> assume AC
+        return True
     for entry in base.iterdir():
         type_file = entry / "type"
         online_file = entry / "online"
@@ -54,10 +50,16 @@ class Daemon:
         )
         self.dry_run = bool(config["presence"]["dry_run"])
         self.enable_auto_unlock = bool(config["unlock"]["enable_auto_unlock"])
+        self.enable_voice = bool(config.get("tts", {}).get("engine", "") == "piper")
+        self.enable_notify = True
+        self.snapshot_on_stranger = bool(
+            config.get("privacy", {}).get("snapshot_on_unauthorized", True)
+        )
         self.log_dir = Path(config["logging"]["dir"]).expanduser()
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log_file = self.log_dir / "daemon.jsonl"
         self._running = True
+        self._stranger_alerted = False  # fired once per stranger event
 
     def _log(self, event: str, **fields) -> None:
         record = {"ts": time.time(), "event": event, **fields}
@@ -84,8 +86,6 @@ class Daemon:
             self._log("would_unlock")
             self.sm.confirm_unlock()
             return
-
-        # ONE attempt per lock cycle. On any failure -> pause (daemon exits).
         try:
             pw = get_password()
         except KeyringError as exc:
@@ -101,10 +101,48 @@ class Daemon:
         self._log("unlock", chars=len(pw))
         self.sm.confirm_unlock()
 
+    def _do_stranger_alert(self, frame) -> None:
+        """Fire snapshot + voice + notification ONCE per stranger event."""
+        if self._stranger_alerted:
+            return
+        self._stranger_alerted = True
+
+        msg = self.config.get("tts", {}).get(
+            "stranger_message", "You are not authorized."
+        )
+
+        snap_path = None
+        if self.snapshot_on_stranger:
+            try:
+                snap_path = snapshot(frame, "stranger")
+            except Exception as exc:
+                self._log("snapshot_failed", reason=str(exc))
+
+        if self.enable_voice:
+            try:
+                speak(msg, self.config)
+            except VoiceError as exc:
+                self._log("voice_failed", reason=str(exc))
+
+        if self.enable_notify:
+            try:
+                body = time.strftime("%H:%M:%S")
+                if snap_path:
+                    body += f" — snapshot saved locally"
+                notify("Sentinel — stranger detected",
+                       f"Unauthorized face at {body}",
+                       urgency="critical")
+            except NotifyError as exc:
+                self._log("notify_failed", reason=str(exc))
+
+        self._log("stranger_alert",
+                  snapshot=str(snap_path) if snap_path else None,
+                  voice=self.enable_voice,
+                  notify=self.enable_notify)
+
     def run(self) -> int:
         cfg = self.config
 
-        # Battery guard: if on battery and config says so, refuse to start.
         if not cfg.get("power", {}).get("run_on_battery", True):
             if not on_ac_power():
                 self._log("battery_guard", action="refuse_to_start")
@@ -123,17 +161,20 @@ class Daemon:
                 self._log("recognizer_missing", error=str(exc))
                 return 1
 
-            self._log("daemon_start", dry_run=self.dry_run,
+            self._log("daemon_start",
+                      dry_run=self.dry_run,
                       auto_unlock=self.enable_auto_unlock,
+                      voice=self.enable_voice,
+                      notify=self.enable_notify,
                       frame=f"{w}x{h}",
                       grace=cfg["presence"]["lock_grace_seconds"])
 
             last_verdict: Verdict | None = None
+            last_state: State | None = None
             while self._running:
-                # External unlock detection: someone typed the password manually.
-                # If we thought we were locked but loginctl says unlocked -> owner
-                # intervened. Pause (daemon exits) so we don't fight them.
-                if self.sm.state.value.startswith("locked") and not is_locked():
+                if self.sm.state in (
+                    State.LOCKED_EMPTY, State.LOCKED_OWNER, State.LOCKED_STRANGER
+                ) and not is_locked():
                     self._log("external_unlock_paused")
                     break
 
@@ -149,6 +190,15 @@ class Daemon:
                               sim=round(sim, 3), faces=nfaces,
                               state=self.sm.state.value)
                     last_verdict = verdict
+
+                # Detect entry into LOCKED_STRANGER -> fire alert once
+                if self.sm.state is State.LOCKED_STRANGER and last_state is not State.LOCKED_STRANGER:
+                    self._do_stranger_alert(frame)
+                # Reset alert latch when stranger leaves
+                if self.sm.state is not State.LOCKED_STRANGER:
+                    self._stranger_alerted = False
+
+                last_state = self.sm.state
 
                 if action is Action.REQUEST_LOCK:
                     absent = now - (self.sm._absent_started_at or now)

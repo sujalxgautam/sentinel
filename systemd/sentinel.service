@@ -1,19 +1,19 @@
-# NOTE: ExecStart path is a Phase 0 placeholder. install.sh (Phase 4) will set the real path (venv vs --user).
 [Unit]
-Description=Sentinel presence-aware session guardian
+Description=Sentinel — presence-aware session guardian
+Documentation=https://github.com/sujalxgautam/sentinel
 After=graphical-session.target ydotoold.service
 PartOf=graphical-session.target
+StartLimitIntervalSec=60
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/sentinel-daemon
+# Refuse to start if DISABLED flag exists (persistent off).
+# ExecCondition exits non-zero -> unit is skipped, no restart.
+ExecCondition=/bin/sh -c '! test -f %h/.local/state/sentinel/disabled'
+ExecStart=%h/Projects/sentinel/.venv/bin/python -m sentinel.daemon --foreground
 Restart=on-failure
 RestartSec=5
-# Do not restart forever if it keeps crashing.
 StartLimitBurst=3
-StartLimitIntervalSec=60
-# Never fail-open: if the daemon dies, GNOME's normal lock behavior resumes.
-# The daemon itself is responsible for locking on failure before it exits.
 
 [Install]
 WantedBy=graphical-session.target

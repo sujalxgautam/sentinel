@@ -86,9 +86,9 @@ if [[ ! -f "$VOICES/$VOICE.onnx" ]]; then
 fi
 
 # --- done ------------------------------------------------------------------
-cat <<'DONE'
+cat <<DONE
 
-Sentinel installed.
+\033[1;32mSentinel installed.\033[0m
 
 Next steps (one-time):
   1. Log out and back in (ydotool group).
@@ -102,5 +102,5 @@ Next steps (one-time):
   5. Start:
        $VENV/bin/python -m sentinel.cli on
 
-Or use the bare `sentinel` command if you add $VENV/bin to PATH.
+Or use the bare sentinel command if you add $VENV/bin to PATH.
 DONE

@@ -29,7 +29,8 @@ presence:
 
 tts:
   engine: piper
-  voice: en_US-amy-medium
+  voice: en_GB-jenny_dioco-medium
+  voices_dir: ~/.local/share/sentinel/voices/
   stranger_message: "You are not authorized. This workstation is locked."
 
 overlay:

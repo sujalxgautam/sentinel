@@ -98,3 +98,20 @@ This is a personal project. If you fork it and find a security issue, open an is
 ## 10. Honest summary
 
 Sentinel makes your session *feel* alive and protects against casual snooping. It will not stop a determined attacker. It is designed so that **you can always get back in**, and so that **it never makes your machine less usable than vanilla GNOME**.
+---
+
+## 11. Network egress (Telegram — opt-in, default OFF)
+
+Sentinel makes zero network calls by default. The one exception is the optional
+Telegram notifier, which is disabled by default (`telegram.enabled: false`).
+
+When enabled, Sentinel sends a text-only message on stranger events to
+`api.telegram.org`, authenticated with a bot token stored in GNOME Keyring.
+
+- Snapshots are never uploaded. They stay local under `~/.local/share/sentinel/events/`.
+- The Telegram token and chat ID live in GNOME Keyring, not in YAML or the repo.
+- Disable at any time: set `telegram.enabled: false` and restart the daemon.
+
+The honest tradeoff: with Telegram off, Sentinel is fully local. With it on,
+Sentinel talks to one external service, only when a stranger is detected, and
+only sends text — never images, never face data.

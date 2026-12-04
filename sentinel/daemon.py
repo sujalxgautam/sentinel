@@ -24,6 +24,7 @@ from sentinel.lock import is_locked, lock_now
 from sentinel.notify import NotifyError, notify, snapshot
 from sentinel.recognize import Recognizer, Verdict
 from sentinel.state import Action, State, StateMachine
+from sentinel.telegram import TelegramError, is_enabled as telegram_enabled, send_message
 from sentinel.voice import VoiceError, speak
 
 
@@ -135,10 +136,23 @@ class Daemon:
             except NotifyError as exc:
                 self._log("notify_failed", reason=str(exc))
 
+        tg_sent = False
+        if telegram_enabled(self.config):
+            try:
+                ts = time.strftime("%Y-%m-%d %H:%M:%S")
+                tg_body = f"Sentinel: stranger detected at {ts}"
+                if snap_path:
+                    tg_body += f"\nSnapshot saved locally: {snap_path.name}"
+                send_message(tg_body)
+                tg_sent = True
+            except TelegramError as exc:
+                self._log("telegram_failed", reason=str(exc))
+
         self._log("stranger_alert",
                   snapshot=str(snap_path) if snap_path else None,
                   voice=self.enable_voice,
-                  notify=self.enable_notify)
+                  notify=self.enable_notify,
+                  telegram=tg_sent)
 
     def run(self) -> int:
         cfg = self.config

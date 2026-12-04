@@ -55,3 +55,6 @@ on_manual_unlock: pause
 logging:
   dir: ~/.local/share/sentinel/events/
   level: info
+
+telegram:
+  enabled: false

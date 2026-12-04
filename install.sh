@@ -86,9 +86,9 @@ if [[ ! -f "$VOICES/$VOICE.onnx" ]]; then
 fi
 
 # --- done ------------------------------------------------------------------
-cat <<DONE
+cat <<'DONE'
 
-\033[1;32mSentinel installed.\033[0m
+Sentinel installed.
 
 Next steps (one-time):
   1. Log out and back in (ydotool group).

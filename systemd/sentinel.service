@@ -10,7 +10,7 @@ Type=simple
 # Refuse to start if DISABLED flag exists (persistent off).
 # ExecCondition exits non-zero -> unit is skipped, no restart.
 ExecCondition=/bin/sh -c '! test -f %h/.local/state/sentinel/disabled'
-ExecStart=%h/Projects/sentinel/.venv/bin/python -m sentinel.daemon --foreground
+ExecStart=%h/Projects/sentinel-test/.venv/bin/python -m sentinel.daemon --foreground
 Restart=on-failure
 RestartSec=5
 StartLimitBurst=3

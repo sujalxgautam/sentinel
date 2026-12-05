@@ -18,7 +18,8 @@ detection:
 
 presence:
   # owner absent, frame empty -> lock after this many seconds
-  lock_grace_seconds: 5
+  lock_grace_seconds: 30
+  startup_grace_seconds: 30
   # stranger appears while owner absent -> lock immediately (0 = immediate)
   lock_grace_stranger_seconds: 0
   # uncertain read -> wait up to this many seconds for a confident read, then lock

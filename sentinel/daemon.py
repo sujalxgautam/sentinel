@@ -47,6 +47,7 @@ class Daemon:
         self.sm = StateMachine(
             lock_grace_seconds=float(config["presence"]["lock_grace_seconds"]),
             unlock_confirm_seconds=1.5,
+            startup_grace_seconds=float(config["presence"].get("startup_grace_seconds", 30.0)),
             dry_run=bool(config["presence"]["dry_run"]),
         )
         self.dry_run = bool(config["presence"]["dry_run"])

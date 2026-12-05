@@ -1,4 +1,4 @@
-"""Sentinel presence state machine (Phase 2).
+"""Sentinel presence state machine (Phase 2 + startup grace).
 
 PURE LOGIC. No camera, no lock, no I/O. Testable with pytest.
 
@@ -7,25 +7,25 @@ Inputs per observation:
   - face_present: any face in frame?
   - verdict: "owner" | "stranger" | "uncertain" | "no_face"
 
-Outputs (Action):
-  - REQUEST_LOCK    -> daemon should lock the session
-  - REQUEST_UNLOCK  -> daemon should inject the owner password and unlock
-  - NONE            -> nothing to do
+Outputs (Action): NONE | REQUEST_LOCK | REQUEST_UNLOCK
 
 States:
   OWNER_PRESENT    owner visible, not locked
-  OWNER_ABSENT     no face while not locked, timer running
+  OWNER_ABSENT     no owner while not locked, absence timer running
   LOCKED_EMPTY     locked, no face
-  LOCKED_OWNER     locked, owner face seen; waiting for confirm window
-  LOCKED_STRANGER  locked, stranger face seen
+  LOCKED_OWNER     locked, owner seen, waiting for confirm window
+  LOCKED_STRANGER  locked, stranger seen
 
-Rules (from DESIGN.md):
-  - Lock when owner absent (no face) for lock_grace_seconds.
-  - Stranger at locked screen -> never inject password.
+Rules:
+  - Startup grace: for the first `startup_grace_seconds` after construction,
+    the machine reports NONE regardless of face state. Gives the owner time
+    to face the camera after a daemon restart.
+  - Lock when owner absent for lock_grace_seconds (default 30).
   - Owner returns (continuously recognized for unlock_confirm_seconds) -> unlock.
+  - Stranger while locked -> never unlock.
   - Owner + stranger both in frame -> owner wins -> unlock.
-  - Uncertain while not locked -> treat as absent (timer continues).
-  - Uncertain while locked -> treat as stranger (do NOT unlock).
+  - Uncertain while not locked -> treated as absent (timer continues).
+  - Uncertain while locked -> treated as stranger (no unlock).
 """
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ class Action(Enum):
 
 @dataclass
 class StateMachine:
-    lock_grace_seconds: float = 5.0
+    lock_grace_seconds: float = 30.0
     unlock_confirm_seconds: float = 1.5
+    startup_grace_seconds: float = 30.0
     dry_run: bool = True
 
     def __post_init__(self) -> None:
@@ -60,6 +61,7 @@ class StateMachine:
         self._owner_seen_started_at: float | None = None
         self._lock_requested = False
         self._unlock_requested = False
+        self._started_at: float | None = None  # set on first observe()
 
     @property
     def state(self) -> State:
@@ -72,21 +74,26 @@ class StateMachine:
         face_present: bool,
         verdict: str = "no_face",
     ) -> Action:
-        """Feed one observation. `verdict` is 'owner'|'stranger'|'uncertain'|'no_face'."""
+        # Stamp startup time on first observation.
+        if self._started_at is None:
+            self._started_at = now
+
+        # Startup grace: do nothing until it elapses.
+        if (now - self._started_at) < self.startup_grace_seconds:
+            if face_present and verdict == "owner":
+                self._state = State.OWNER_PRESENT
+            return Action.NONE
 
         # ------------------------------------------------------------------
         # If not locked: owner absent -> lock after grace.
         # ------------------------------------------------------------------
         if self._state in (State.OWNER_PRESENT, State.OWNER_ABSENT):
-            # owner present keeps us alive, resets absence timer
             if face_present and verdict == "owner":
                 self._state = State.OWNER_PRESENT
                 self._absent_started_at = None
                 self._lock_requested = False
                 return Action.NONE
 
-            # anything else (stranger, uncertain, or no face) means owner
-            # is not confirmed -> absence timer runs
             if self._state is State.OWNER_PRESENT:
                 self._state = State.OWNER_ABSENT
                 self._absent_started_at = now
@@ -107,7 +114,6 @@ class StateMachine:
         # ------------------------------------------------------------------
         if self._state in (State.LOCKED_EMPTY, State.LOCKED_OWNER, State.LOCKED_STRANGER):
             if verdict == "owner":
-                # Owner in frame (even alongside a stranger — owner wins).
                 if self._state is not State.LOCKED_OWNER:
                     self._state = State.LOCKED_OWNER
                     self._owner_seen_started_at = now
@@ -127,14 +133,12 @@ class StateMachine:
                 self._owner_seen_started_at = None
                 return Action.NONE
 
-            # uncertain OR no face while locked -> LOCKED_EMPTY
             self._state = State.LOCKED_EMPTY
             self._owner_seen_started_at = None
             return Action.NONE
 
         return Action.NONE
 
-    # -- daemon feedback ---------------------------------------------------
     def confirm_lock(self) -> None:
         self._state = State.LOCKED_EMPTY
         self._lock_requested = False

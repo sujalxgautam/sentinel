@@ -62,6 +62,7 @@ class Daemon:
         self.log_file = self.log_dir / "daemon.jsonl"
         self._running = True
         self._stranger_alerted = False  # fired once per stranger event
+        self._just_locked_until = 0.0    # ignore is_locked() until this monotonic time
 
     def _log(self, event: str, **fields) -> None:
         record = {"ts": time.time(), "event": event, **fields}
@@ -79,6 +80,10 @@ class Daemon:
         rc = lock_now()
         self._log("lock", rc=rc, absent_seconds=round(absent_seconds, 2))
         self.sm.confirm_lock()
+        # Give GNOME ~2.5s to propagate LockedHint before we start checking it,
+        # otherwise is_locked() returns False right after locking and we
+        # falsely think the owner typed the password manually.
+        self._just_locked_until = time.monotonic() + 2.5
 
     def _do_unlock(self) -> None:
         if not self.enable_auto_unlock:
@@ -187,9 +192,13 @@ class Daemon:
             last_verdict: Verdict | None = None
             last_state: State | None = None
             while self._running:
-                if self.sm.state in (
-                    State.LOCKED_EMPTY, State.LOCKED_OWNER, State.LOCKED_STRANGER
-                ) and not is_locked():
+                if (
+                    time.monotonic() > self._just_locked_until
+                    and self.sm.state in (
+                        State.LOCKED_EMPTY, State.LOCKED_OWNER, State.LOCKED_STRANGER
+                    )
+                    and not is_locked()
+                ):
                     self._log("external_unlock_paused")
                     break
 

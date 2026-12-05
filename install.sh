@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 # Sentinel installer for Fedora Workstation / GNOME / Wayland.
-# Idempotent: safe to re-run. User-level only (except udev rule, which asks).
-#
-# What it does:
-#   1. Checks Fedora + Wayland + python3
-#   2. Verifies Fedora packages: python3-opencv, python3-secretstorage,
-#      python3-piper-tts, ydotool, libnotify
-#   3. Creates a project-local venv (.venv) with --system-site-packages
-#   4. pip installs sentinel into the venv
-#   5. Installs udev rule (asks for sudo)
-#   6. Installs + enables systemd user units
-#   7. Verifies voice model exists; tells you how to enroll
+# Idempotent. User-level only (except udev rule, which asks for sudo).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,23 +46,56 @@ say "installing Sentinel into the venv"
 "$VENV/bin/pip" install -e "$REPO_DIR" >/dev/null
 
 # --- 5. udev rule ----------------------------------------------------------
-RULE_SRC="$REPO_DIR/udev/60-ydotool.rules"
 RULE_DST="/etc/udev/rules.d/60-ydotool.rules"
 if ! sudo test -f "$RULE_DST"; then
   say "installing udev rule (needs sudo)"
   sudo groupadd -f ydotool
   sudo usermod -aG ydotool "$USER"
-  sudo cp "$RULE_SRC" "$RULE_DST"
+  sudo cp "$REPO_DIR/udev/60-ydotool.rules" "$RULE_DST"
   sudo udevadm control --reload
   sudo udevadm trigger
   warn "log out and back in for the ydotool group membership to take effect"
 fi
 
-# --- 6. systemd units ------------------------------------------------------
-say "installing systemd user units"
+# --- 6. systemd units (GENERATED with the correct venv path) ---------------
+say "installing systemd user units (ExecStart points at this repo's venv)"
 mkdir -p "$HOME/.config/systemd/user"
-cp "$REPO_DIR/systemd/sentinel.service"  "$HOME/.config/systemd/user/"
-cp "$REPO_DIR/systemd/ydotoold.service" "$HOME/.config/systemd/user/"
+
+cat > "$HOME/.config/systemd/user/sentinel.service" <<UNIT
+[Unit]
+Description=Sentinel — presence-aware session guardian
+Documentation=https://github.com/sujalxgautam/sentinel
+After=graphical-session.target ydotoold.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+ExecCondition=/bin/sh -c '! test -f %h/.local/state/sentinel/disabled'
+ExecStart=$VENV/bin/python -m sentinel.daemon --foreground
+Restart=on-failure
+RestartSec=5
+StartLimitBurst=3
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+
+cat > "$HOME/.config/systemd/user/ydotoold.service" <<UNIT
+[Unit]
+Description=ydotool virtual input daemon (user)
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ydotoold
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+
 systemctl --user daemon-reload
 systemctl --user enable ydotoold.service sentinel.service
 
@@ -86,10 +109,8 @@ if [[ ! -f "$VOICES/$VOICE.onnx" ]]; then
 fi
 
 # --- done ------------------------------------------------------------------
+printf '\033[1;32mSentinel installed.\033[0m\n\n'
 cat <<DONE
-
-\033[1;32mSentinel installed.\033[0m
-
 Next steps (one-time):
   1. Log out and back in (ydotool group).
   2. Enroll your face:
@@ -102,5 +123,5 @@ Next steps (one-time):
   5. Start:
        $VENV/bin/python -m sentinel.cli on
 
-Or use the bare sentinel command if you add $VENV/bin to PATH.
+Contributors: to run tests, .venv/bin/pip install -e ".[dev]"
 DONE

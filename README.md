@@ -18,7 +18,7 @@ Everything runs locally. No network calls unless you explicitly enable Telegram.
 
 ## Status
 
-All four phases complete and verified on Fedora 45 / GNOME / Wayland.
+All four phases complete and verified on Fedora Workstation (GNOME/Wayland).
 
 | Phase | Deliverable | Status |
 |---|---|---|
@@ -32,11 +32,11 @@ All four phases complete and verified on Fedora 45 / GNOME / Wayland.
 
 ## Requirements
 
-- Fedora Workstation (tested on 45) with GNOME on Wayland
+- Linux desktop with GNOME on Wayland (developed and tested on Fedora Workstation; other distros/DEs untested)
 - Python 3.12+ (system Python, used via a project-local venv)
 - A V4L2 webcam (/dev/video0)
-- Fedora packages: python3-opencv, python3-secretstorage, python3-piper-tts, ydotool, libnotify
-- Wayland only. Auto-unlock relies on ydotool injecting keystrokes into the lock screen.
+- System dependencies: OpenCV, SecretStorage (keyring), Piper TTS, ydotool, libnotify
+     On Fedora: sudo dnf install python3-opencv python3-secretstorage python3-piper-tts ydotool libnotify
 
 ---
 
@@ -126,7 +126,7 @@ See docs/SECURITY.md for the full threat model.
 
 - No liveness detection. A printed photo of the owner could fool the recognizer.
 - Not a security boundary. Your password is the real authority.
-- Wayland-only.
+- GNOME/Wayland-focused; other desktop environments are untested.
 - Single-user.
 - Laptop suspend with the daemon running is not explicitly handled in v1.
 
